@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>Join Spy Game</title>
+<style>
+  body { margin:0; font-family: system-ui,-apple-system,Roboto,sans-serif; background:#0b1220; color:#fff; }
+  .box { max-width:420px; margin:10vh auto; background:#0f1a2c; padding:24px; border-radius:16px; box-shadow:0 10px 30px rgba(0,0,0,.4); }
+  h1 { font-size:22px; margin:0 0 8px; }
+  label { display:block; font-size:13px; opacity:.8; margin-top:14px; }
+  input { width:100%; padding:14px; border-radius:12px; border:1px solid #223354; background:#0b1628; color:#fff; font-size:16px; }
+  button { width:100%; margin-top:16px; padding:14px; font-weight:700; border:0; border-radius:12px; background:#4f8cff; color:#fff; cursor:pointer; }
+  .code { font-size:28px; font-weight:800; color:#ffd54f; letter-spacing:2px; text-align:center; margin:8px 0 0; }
+  .muted { opacity:.7; font-size:12px; text-align:center; margin-top:4px; }
+  .card { background:#0b1628; border:1px solid #223354; padding:16px; border-radius:12px; margin-top:16px; }
+</style>
+</head>
+<body>
+<div class="box">
+  <h1>Join Spy Game</h1>
+  <div id="codeDisplay" class="code" style="display:none"></div>
+
+  <label>Room code</label>
+  <input id="code" placeholder="e.g. 9463" inputmode="numeric" maxlength="4" />
+
+  <label>Your name</label>
+  <input id="name" placeholder="e.g. Alex" />
+
+  <button id="joinBtn">Join room</button>
+
+  <div id="status" class="muted"></div>
+
+  <div id="roleCard" class="card" style="display:none">
+    <div id="roleTitle" style="font-weight:800; font-size:18px;"></div>
+    <div id="secret" style="margin-top:8px; white-space:pre-line;"></div>
+  </div>
+</div>
+
+<script type="module">
+  import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+  import { getAuth, signInAnonymously } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+  import {
+    getDatabase, ref, get, set, onValue, onDisconnect
+  } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
+
+  // MUSÍ byť rovnaké ako v Android google-services.json
+  const firebaseConfig = {
+    apiKey: "ALzaSyAE5PHl3tzA0kPBEQtozgeH7MmdJGczZjY",
+    authDomain: "spion-54cc1.firebaseapp.com",
+    databaseURL: "https://spion-54cc1-default-rtdb.firebaseio.com",
+    projectId: "spion-54cc1",
+    appId: "1:197939119150:web:ec3b94c53cc125801898bf"
+  };
+
+  const app  = initializeApp(firebaseConfig);
+  const db   = getDatabase(app);
+  const auth = getAuth(app);
+
+  const $ = (id)=>document.getElementById(id);
+  const makeUid = () => "web_" + Math.random().toString(36).slice(2,10);
+
+  // Anonymné prihlásenie (kvôli DB rules)
+  try { await signInAnonymously(auth); }
+  catch (e) { $("status").textContent = "Auth error: " + (e?.message || e); }
+
+  // Prefill kódu z ?code=XXXX
+  const params = new URLSearchParams(location.search);
+  if (params.get("code")) {
+    $("code").value = params.get("code");
+    $("codeDisplay").style.display = "block";
+    $("codeDisplay").textContent = params.get("code");
+  }
+
+  $("joinBtn").onclick = async () => {
+    const code = (($("code").value||"").replace(/[^0-9]/g,"")).slice(0,4);
+    const name = ($("name").value||"").trim();
+    if (code.length < 2) { $("status").textContent = "Enter room code"; return; }
+    if (!name) { $("status").textContent = "Enter your name"; return; }
+
+    $("status").textContent = "Joining…";
+
+    const roomRef = ref(db, "rooms/" + code);
+    const snap = await get(roomRef);
+    if (!snap.exists()) { $("status").textContent = "Room not found."; return; }
+
+    // bezpečné čítanie kapacity (číslo/struna/nič)
+    const maxRaw = snap.child("maxPlayers").val();
+    const max = Number.isFinite(maxRaw) ? maxRaw : parseInt(maxRaw, 10);
+    const playersObj = snap.child("players").val() || {};
+    const playersCount = Object.keys(playersObj).length;
+
+    // Ak máme validný max a miestnosť je plná → oznám a NEodchádzaj; user môže skúsiť neskôr
+    if (Number.isFinite(max) && playersCount >= max) {
+      $("status").textContent = `Room is full (${playersCount}/${max}). Ask host to increase capacity.`;
+      return;
+    }
+
+    const id = makeUid();
+    const meRef = ref(db, `rooms/${code}/players/${id}`);
+
+    // Automatické odpojenie – keď zavrie stránku, tento hráč sa odstráni (žiadni „duchovia“)
+    onDisconnect(meRef).remove().catch(()=>{});
+
+    await set(meRef, { uid: id, name, isHost: false });
+
+    $("status").textContent = "Waiting for host…";
+    $("codeDisplay").style.display = "block";
+    $("codeDisplay").textContent = code;
+
+    // Počúvaj stav miestnosti a zobraz rolu po štarte
+    onValue(roomRef, (s)=>{
+      if (!s.exists()) { $("status").textContent = "Room ended"; return; }
+
+      const maxNowRaw = s.child("maxPlayers").val();
+      const maxNow = Number.isFinite(maxNowRaw) ? maxNowRaw : parseInt(maxNowRaw,10);
+      const joinedNow = Object.keys(s.child("players").val() || {}).length;
+      if (Number.isFinite(maxNow)) {
+        $("status").textContent = `Waiting for host… (${joinedNow} of ${maxNow})`;
+      } else {
+        $("status").textContent = `Waiting for host… (${joinedNow} joined)`;
+      }
+
+      const started = s.child("gameStarted").val() === true;
+      if (started) {
+        const me = s.child("players/"+id);
+        if (me.exists()) {
+          $("roleCard").style.display = "block";
+          const role = me.child("role").val();
+          if (role === "spy") {
+            $("roleTitle").textContent = "You are the SPY";
+            $("secret").textContent = "No secret location.\nAsk questions!";
+          } else {
+            const loc = me.child("location").val() || "(unknown)";
+            const prof = me.child("profession").val() || "(unknown)";
+            $("roleTitle").textContent = "You are NOT the spy";
+            $("secret").textContent = `Location: ${loc}\nYour role: ${prof}`;
+          }
+        }
+      }
+    });
+  };
+</script>
+</body>
+</html>
