@@ -1,39 +1,84 @@
 <!doctype html>
-<html lang="en">
+<html lang="sk">
 <head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
-<title>Join Spy Game</title>
+<title>Spion – Join</title>
 <style>
-  body { margin:0; font-family: system-ui,-apple-system,Roboto,sans-serif; background:#0b1220; color:#fff; }
-  .box { max-width:420px; margin:10vh auto; background:#0f1a2c; padding:24px; border-radius:16px; box-shadow:0 10px 30px rgba(0,0,0,.4); }
-  h1 { font-size:22px; margin:0 0 8px; }
-  label { display:block; font-size:13px; opacity:.8; margin-top:14px; }
-  input { width:100%; padding:14px; border-radius:12px; border:1px solid #223354; background:#0b1628; color:#fff; font-size:16px; }
-  button { width:100%; margin-top:16px; padding:14px; font-weight:700; border:0; border-radius:12px; background:#4f8cff; color:#fff; cursor:pointer; }
-  .code { font-size:28px; font-weight:800; color:#ffd54f; letter-spacing:2px; text-align:center; margin:8px 0 0; }
-  .muted { opacity:.7; font-size:12px; text-align:center; margin-top:4px; }
-  .card { background:#0b1628; border:1px solid #223354; padding:16px; border-radius:12px; margin-top:16px; }
+  :root{
+    --navy:#0b1220; --navy-2:#0f1a2c; --line:#223354; --yellow:#ffd54f; --white:#fff; --blue:#4f8cff;
+  }
+  html,body{height:100%}
+  body{margin:0; font-family:system-ui,-apple-system,Roboto,Segoe UI,sans-serif; background:var(--navy); color:var(--white);}
+  .box{max-width:520px; margin:6vh auto 10vh; background:var(--navy-2); padding:24px; border-radius:18px; box-shadow:0 10px 30px rgba(0,0,0,.35)}
+  h1{font-size:22px;margin:0 0 8px}
+  label{display:block;font-size:13px;opacity:.8;margin-top:14px}
+  input{width:100%;padding:14px;border-radius:12px;border:1px solid var(--line);background:#0b1628;color:var(--white);font-size:16px}
+  button{width:100%;margin-top:16px;padding:14px;font-weight:700;border:0;border-radius:12px;background:var(--blue);color:#fff;cursor:pointer}
+  button[disabled]{opacity:.6;cursor:default}
+  .muted{opacity:.75;font-size:12px;text-align:center;margin-top:6px}
+  .code{font-size:28px;font-weight:800;color:var(--yellow);letter-spacing:2px;text-align:center;margin:8px 0 0}
+  .divider{height:1px;background:var(--line);margin:16px 0}
+  .topRow{display:flex;justify-content:space-between;align-items:center}
+  .link{font-size:12px;opacity:.8}
+  /* reveal card */
+  #reveal{display:none}
+  .playerHeader{font-weight:700;margin:8px 0 6px}
+  .spyCard{background:#0f1a2c;border:1px solid var(--line);border-radius:16px;padding:18px}
+  .spyTitle{font-weight:800;font-size:28px;color:var(--yellow)}
+  .spyEyes{font-size:44px;margin:8px 0}
+  .secret{white-space:pre-line;font-size:18px}
+  /* players list */
+  #playersWrap{display:none;margin-top:16px}
+  #playersTitle{font-weight:700;margin-bottom:6px}
+  .playerRow{
+    display:flex; align-items:center; justify-content:space-between;
+    padding:12px 14px; border:1px solid var(--line); border-radius:12px; margin-top:8px;
+    background:#0b1628; user-select:none;
+  }
+  .playerRow.clickable{cursor:pointer}
+  .playerRow.clickable:hover{background:#0d1a30}
+  .left{display:flex; align-items:center; gap:.5rem}
+  .badges{opacity:.9}
+  .votes{opacity:.9}
 </style>
 </head>
 <body>
 <div class="box">
-  <h1>Join Spy Game</h1>
+  <div class="topRow">
+    <h1>Pripojenie do hry</h1>
+    <a id="shareLink" class="link" href="#" style="display:none">Zdieľať odkaz</a>
+  </div>
+
   <div id="codeDisplay" class="code" style="display:none"></div>
 
-  <label>Room code</label>
-  <input id="code" placeholder="e.g. 9463" inputmode="numeric" maxlength="4" />
+  <label>Kód miestnosti</label>
+  <input id="code" placeholder="napr. 9463" inputmode="numeric" maxlength="4" />
 
-  <label>Your name</label>
-  <input id="name" placeholder="e.g. Alex" />
+  <label>Tvoje meno</label>
+  <input id="name" placeholder="napr. Alex" />
 
-  <button id="joinBtn">Join room</button>
+  <button id="joinBtn">Pripojiť sa</button>
 
   <div id="status" class="muted"></div>
 
-  <div id="roleCard" class="card" style="display:none">
-    <div id="roleTitle" style="font-weight:800; font-size:18px;"></div>
-    <div id="secret" style="margin-top:8px; white-space:pre-line;"></div>
+  <div class="divider"></div>
+
+  <!-- LIVE SEKCIA: hráči + tvoja karta -->
+  <div id="playersWrap">
+    <div id="playersTitle">Hráči v miestnosti:</div>
+    <div id="playersList"></div>
+  </div>
+
+  <div class="divider"></div>
+
+  <div id="reveal">
+    <div id="playerHeader" class="playerHeader"></div>
+    <div class="spyCard">
+      <div id="roleTitle" class="spyTitle"></div>
+      <div class="spyEyes">👀</div>
+      <div id="secret" class="secret"></div>
+    </div>
   </div>
 </div>
 
@@ -41,10 +86,11 @@
   import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
   import { getAuth, signInAnonymously } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
   import {
-    getDatabase, ref, get, set, onValue, onDisconnect
+    getDatabase, ref, get, set, onValue, onDisconnect, off,
+    update, serverTimestamp, remove
   } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
 
-  // MUSÍ byť rovnaké ako v Android google-services.json
+  // ⚠️ musí sa zhodovať s Android projektom
   const firebaseConfig = {
     apiKey: "ALzaSyAE5PHl3tzA0kPBEQtozgeH7MmdJGczZjY",
     authDomain: "spion-54cc1.firebaseapp.com",
@@ -60,85 +106,240 @@
   const $ = (id)=>document.getElementById(id);
   const makeUid = () => "web_" + Math.random().toString(36).slice(2,10);
 
-  // Anonymné prihlásenie (kvôli DB rules)
-  try { await signInAnonymously(auth); }
-  catch (e) { $("status").textContent = "Auth error: " + (e?.message || e); }
-
-  // Prefill kódu z ?code=XXXX
-  const params = new URLSearchParams(location.search);
-  if (params.get("code")) {
-    $("code").value = params.get("code");
-    $("codeDisplay").style.display = "block";
-    $("codeDisplay").textContent = params.get("code");
+  // --- UI helpers -----------------------------------------------------------
+  function setBusy(busy){
+    $("joinBtn").disabled   = busy;
+    $("code").disabled      = busy;
+    $("name").disabled      = busy;
   }
 
-  $("joinBtn").onclick = async () => {
-    const code = (($("code").value||"").replace(/[^0-9]/g,"")).slice(0,4);
-    const name = ($("name").value||"").trim();
-    if (code.length < 2) { $("status").textContent = "Enter room code"; return; }
-    if (!name) { $("status").textContent = "Enter your name"; return; }
+  function resetToJoin(reasonText){
+    if (roomUnsub) { roomUnsub(); roomUnsub = null; }
 
-    $("status").textContent = "Joining…";
+    $("reveal").style.display = "none";
+    $("roleTitle").textContent = "";
+    $("secret").textContent = "";
+
+    $("playersWrap").style.display = "none";
+    $("playersList").innerHTML = "";
+
+    $("code").value = "";
+    $("name").value = "";
+    $("codeDisplay").style.display = "none";
+
+    $("status").textContent = reasonText || "";
+    setBusy(false);
+  }
+
+  // anonymné prihlásenie
+  try { await signInAnonymously(auth); }
+  catch (e) { $("status").textContent = "Chyba overenia: " + (e?.message || e); }
+
+  // prefill z ?code=XXXX
+  const params = new URLSearchParams(location.search);
+  if (params.get("code")) {
+    $("code").value = params.get("code").replace(/[^0-9]/g,"").slice(0,4);
+    $("codeDisplay").style.display = "block";
+    $("codeDisplay").textContent = $("code").value;
+    const link = location.origin + "/?code=" + $("code").value;
+    $("shareLink").style.display = "inline";
+    $("shareLink").href = "mailto:?subject=Join%20Spy%20Game&body=" + encodeURIComponent(link);
+  }
+
+  $("code").addEventListener("input", () => {
+    const v = $("code").value.replace(/[^0-9]/g,"").slice(0,4);
+    $("code").value = v;
+    $("codeDisplay").style.display = v ? "block" : "none";
+    $("codeDisplay").textContent = v;
+  });
+
+  let roomUnsub = null;
+
+  // --- HLASOVANIE -----------------------------------------------------------
+  async function castVote(code, voterUid, targetUid){
+    const updates = {};
+    updates[`rooms/${code}/votes/${voterUid}`] = targetUid;
+    updates[`rooms/${code}/lastUpdated`] = serverTimestamp();
+    await update(ref(db), updates);
+  }
+  async function revokeVote(code, voterUid){
+    await remove(ref(db, `rooms/${code}/votes/${voterUid}`));
+    await update(ref(db), { [`rooms/${code}/lastUpdated`]: serverTimestamp() });
+  }
+
+  // Render hráčov, hlasovanie a špeciálny pohľad pre špióna
+  function renderPlayersAndVoting(s, code, myId){
+    const listEl = $("playersList");
+    listEl.innerHTML = "";
+    $("playersWrap").style.display = "block";
+
+    // načítaj hráčov
+    const playersObj = s.child("players").val() || {};
+    const players = Object.values(playersObj); // {uid,name,isHost,...}
+
+    // 🔼 presuň aktuálneho hráča na prvé miesto
+    const myIndex = players.findIndex(p => p.uid === myId);
+    if (myIndex > 0) {
+      const mePlayer = players.splice(myIndex, 1)[0];
+      players.unshift(mePlayer);
+    }
+
+    // mapy kvôli rýchlemu lookupu
+    const nameByUid = {};
+    players.forEach(p => { nameByUid[p.uid] = p.name || "(bez mena)"; });
+
+    // moja rola
+    const myRole = s.child(`players/${myId}/role`).val();
+    const amISpy = (myRole === "spy");
+
+    // načítaj hlasy: voter -> target
+    const votesObj = s.child("votes").val() || {};
+    const myVote = votesObj[myId] || null;
+
+    // spočítaj hlasy pre každého targeta
+    const votesForCount = {};
+    Object.values(votesObj).forEach(target => {
+      votesForCount[target] = (votesForCount[target] || 0) + 1;
+    });
+
+    const hostUid = s.child("hostUid").val() || "";
+
+    players.forEach(p => {
+      const received = votesForCount[p.uid] || 0;
+
+      // pre špióna: mená voličov, ktorí hlasovali za p.uid
+      let votersNames = [];
+      if (amISpy) {
+        for (const [voterUid, targetUid] of Object.entries(votesObj)) {
+          if (targetUid === p.uid) votersNames.push(nameByUid[voterUid] || "?");
+        }
+      }
+
+      const row = document.createElement("div");
+      const left = document.createElement("div");
+      const right = document.createElement("div");
+      row.className = "playerRow";
+      left.className = "left";
+      right.className = "votes";
+
+      const badges = document.createElement("span");
+      badges.className = "badges";
+      badges.textContent = `${p.uid === hostUid ? "👑 " : ""}${p.uid === myId ? "🙋 " : ""}`;
+
+      const nameEl = document.createElement("span");
+      nameEl.textContent = nameByUid[p.uid] || "(bez mena)";
+
+      const votedMark = (myVote === p.uid) ? " ✅" : "";
+      right.textContent = `[${received}]${votedMark}` + (amISpy && votersNames.length ? ` — hlasovali: ${votersNames.join(", ")}` : "");
+
+      left.appendChild(badges);
+      left.appendChild(nameEl);
+      row.appendChild(left);
+      row.appendChild(right);
+
+      const gameStarted = s.child("gameStarted").val() === true;
+      const canVote = gameStarted && !amISpy && p.uid !== myId;
+
+      if (canVote) {
+        row.classList.add("clickable");
+        row.onclick = async () => {
+          try {
+            if (myVote === p.uid) {
+              await revokeVote(code, myId);
+            } else {
+              await castVote(code, myId, p.uid);
+            }
+          } catch (e) {
+            alert("Chyba hlasovania: " + (e?.message || e));
+          }
+        };
+      }
+
+      listEl.appendChild(row);
+    });
+  }
+
+  // --- JOIN FLOW ------------------------------------------------------------
+  $("joinBtn").onclick = async () => {
+    const code = ($("code").value||"").replace(/[^0-9]/g,"").slice(0,4);
+    const name = ($("name").value||"").trim();
+    if (code.length < 2) { $("status").textContent = "Zadaj kód miestnosti"; return; }
+    if (!name) { $("status").textContent = "Zadaj svoje meno"; return; }
+
+    setBusy(true);
+    $("status").textContent = "Pripájanie…";
 
     const roomRef = ref(db, "rooms/" + code);
     const snap = await get(roomRef);
-    if (!snap.exists()) { $("status").textContent = "Room not found."; return; }
+    if (!snap.exists()) { setBusy(false); $("status").textContent = "Miestnosť neexistuje."; return; }
 
-    // bezpečné čítanie kapacity (číslo/struna/nič)
     const maxRaw = snap.child("maxPlayers").val();
     const max = Number.isFinite(maxRaw) ? maxRaw : parseInt(maxRaw, 10);
     const playersObj = snap.child("players").val() || {};
     const playersCount = Object.keys(playersObj).length;
 
-    // Ak máme validný max a miestnosť je plná → oznám a NEodchádzaj; user môže skúsiť neskôr
     if (Number.isFinite(max) && playersCount >= max) {
-      $("status").textContent = `Room is full (${playersCount}/${max}). Ask host to increase capacity.`;
+      setBusy(false);
+      $("status").textContent = `Miestnosť je plná (${playersCount}/${max}).`;
       return;
     }
 
-    const id = makeUid();
-    const meRef = ref(db, `rooms/${code}/players/${id}`);
+    const myId = makeUid();
+    const meRef = ref(db, `rooms/${code}/players/${myId}`);
 
-    // Automatické odpojenie – keď zavrie stránku, tento hráč sa odstráni (žiadni „duchovia“)
     onDisconnect(meRef).remove().catch(()=>{});
 
-    await set(meRef, { uid: id, name, isHost: false });
-
-    $("status").textContent = "Waiting for host…";
+    await set(meRef, { uid: myId, name, isHost:false });
+    $("status").textContent = "Čaká sa na spustenie…";
     $("codeDisplay").style.display = "block";
     $("codeDisplay").textContent = code;
 
-    // Počúvaj stav miestnosti a zobraz rolu po štarte
+    if (roomUnsub) { roomUnsub(); roomUnsub = null; }
+
     onValue(roomRef, (s)=>{
-      if (!s.exists()) { $("status").textContent = "Room ended"; return; }
+      if (!s.exists()) {
+        resetToJoin("Hra bola ukončená. Zadajte kód novej miestnosti.");
+        return;
+      }
+
+      renderPlayersAndVoting(s, code, myId);
 
       const maxNowRaw = s.child("maxPlayers").val();
       const maxNow = Number.isFinite(maxNowRaw) ? maxNowRaw : parseInt(maxNowRaw,10);
       const joinedNow = Object.keys(s.child("players").val() || {}).length;
-      if (Number.isFinite(maxNow)) {
-        $("status").textContent = `Waiting for host… (${joinedNow} of ${maxNow})`;
-      } else {
-        $("status").textContent = `Waiting for host… (${joinedNow} joined)`;
-      }
+      $("status").textContent = Number.isFinite(maxNow)
+        ? `Čakanie / hra: ${joinedNow} z ${maxNow}`
+        : `Počet hráčov: ${joinedNow}`;
 
       const started = s.child("gameStarted").val() === true;
-      if (started) {
-        const me = s.child("players/"+id);
-        if (me.exists()) {
-          $("roleCard").style.display = "block";
-          const role = me.child("role").val();
-          if (role === "spy") {
-            $("roleTitle").textContent = "You are the SPY";
-            $("secret").textContent = "No secret location.\nAsk questions!";
-          } else {
-            const loc = me.child("location").val() || "(unknown)";
-            const prof = me.child("profession").val() || "(unknown)";
-            $("roleTitle").textContent = "You are NOT the spy";
-            $("secret").textContent = `Location: ${loc}\nYour role: ${prof}`;
-          }
+      if (!started) {
+        $("reveal").style.display = "none";
+        return;
+      }
+
+      const me = s.child("players/"+myId);
+      if (me.exists()) {
+        $("reveal").style.display = "block";
+        const myName = me.child("name").val() || "Hráč";
+        $("playerHeader").textContent = `${myName}, tvoja karta`;
+
+        const role = me.child("role").val();
+        const roleTitle = $("roleTitle");
+        const secretEl  = $("secret");
+
+        if (role === "spy") {
+          roleTitle.textContent = "Si špión";
+          secretEl.textContent = "Nemáš tajné info.\nSkús otázkami zistiť miesto!";
+        } else {
+          roleTitle.textContent = "Nie si špión";
+          const loc  = me.child("location").val()   || "(neznáme)";
+          const prof = me.child("profession").val() || "(neznáme)";
+          secretEl.textContent = `Miesto: ${loc}\nTvoja rola: ${prof}`;
         }
       }
     });
+
+    roomUnsub = () => off(roomRef);
   };
 </script>
 </body>
