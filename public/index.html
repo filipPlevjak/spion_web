@@ -21,14 +21,12 @@
   .divider{height:1px;background:var(--line);margin:16px 0}
   .topRow{display:flex;justify-content:space-between;align-items:center}
   .link{font-size:12px;opacity:.8}
-  /* reveal card */
   #reveal{display:none}
   .playerHeader{font-weight:700;margin:8px 0 6px}
   .spyCard{background:#0f1a2c;border:1px solid var(--line);border-radius:16px;padding:18px}
   .spyTitle{font-weight:800;font-size:28px;color:var(--yellow)}
   .spyEyes{font-size:44px;margin:8px 0}
   .secret{white-space:pre-line;font-size:18px}
-  /* players list */
   #playersWrap{display:none;margin-top:16px}
   #playersTitle{font-weight:700;margin-bottom:6px}
   .playerRow{
@@ -64,7 +62,6 @@
 
   <div class="divider"></div>
 
-  <!-- LIVE SEKCIA: hráči + tvoja karta -->
   <div id="playersWrap">
     <div id="playersTitle">Hráči v miestnosti:</div>
     <div id="playersList"></div>
@@ -104,7 +101,17 @@
   const auth = getAuth(app);
 
   const $ = (id)=>document.getElementById(id);
-  const makeUid = () => "web_" + Math.random().toString(36).slice(2,10);
+
+  // --- UID per room (stabilné, aby reconnect nevyrobil nového hráča) --------
+  function getOrCreateUidForRoom(code){
+    const key = `spy_uid_${code}`;
+    let uid = localStorage.getItem(key);
+    if (!uid) {
+      uid = "web_" + Math.random().toString(36).slice(2,10);
+      localStorage.setItem(key, uid);
+    }
+    return uid;
+  }
 
   // --- UI helpers -----------------------------------------------------------
   function setBusy(busy){
@@ -113,8 +120,41 @@
     $("name").disabled      = busy;
   }
 
+  // runtime handles (aby sme vedeli korektne stopnúť listenery / heartbeat)
+  let roomRef = null;
+  let roomCb = null;
+  let meRef = null;
+  let myId = null;
+
+  let heartbeatId = null;
+  let connectedRef = null;
+  let connectedCb = null;
+
+  function stopPresenceAndListeners(){
+    // stop room listener
+    if (roomRef && roomCb) {
+      off(roomRef, "value", roomCb);
+    }
+    roomRef = null;
+    roomCb = null;
+
+    // stop connected listener
+    if (connectedRef && connectedCb) {
+      off(connectedRef, "value", connectedCb);
+    }
+    connectedRef = null;
+    connectedCb = null;
+
+    // stop heartbeat
+    if (heartbeatId) clearInterval(heartbeatId);
+    heartbeatId = null;
+  }
+
   function resetToJoin(reasonText){
-    if (roomUnsub) { roomUnsub(); roomUnsub = null; }
+    stopPresenceAndListeners();
+
+    meRef = null;
+    myId = null;
 
     $("reveal").style.display = "none";
     $("roleTitle").textContent = "";
@@ -153,8 +193,6 @@
     $("codeDisplay").textContent = v;
   });
 
-  let roomUnsub = null;
-
   // --- HLASOVANIE -----------------------------------------------------------
   async function castVote(code, voterUid, targetUid){
     const updates = {};
@@ -173,30 +211,25 @@
     listEl.innerHTML = "";
     $("playersWrap").style.display = "block";
 
-    // načítaj hráčov
     const playersObj = s.child("players").val() || {};
-    const players = Object.values(playersObj); // {uid,name,isHost,...}
+    const players = Object.values(playersObj);
 
-    // 🔼 presuň aktuálneho hráča na prvé miesto
+    // presuň mňa na prvé miesto
     const myIndex = players.findIndex(p => p.uid === myId);
     if (myIndex > 0) {
       const mePlayer = players.splice(myIndex, 1)[0];
       players.unshift(mePlayer);
     }
 
-    // mapy kvôli rýchlemu lookupu
     const nameByUid = {};
-    players.forEach(p => { nameByUid[p.uid] = p.name || "(bez mena)"; });
+    players.forEach(p => { nameByUid[p.uid] = p.name || "(bez mena)"; (p.uid) && (nameByUid[p.uid] = p.name || "(bez mena)"); });
 
-    // moja rola
     const myRole = s.child(`players/${myId}/role`).val();
     const amISpy = (myRole === "spy");
 
-    // načítaj hlasy: voter -> target
     const votesObj = s.child("votes").val() || {};
     const myVote = votesObj[myId] || null;
 
-    // spočítaj hlasy pre každého targeta
     const votesForCount = {};
     Object.values(votesObj).forEach(target => {
       votesForCount[target] = (votesForCount[target] || 0) + 1;
@@ -207,7 +240,6 @@
     players.forEach(p => {
       const received = votesForCount[p.uid] || 0;
 
-      // pre špióna: mená voličov, ktorí hlasovali za p.uid
       let votersNames = [];
       if (amISpy) {
         for (const [voterUid, targetUid] of Object.entries(votesObj)) {
@@ -224,7 +256,7 @@
 
       const badges = document.createElement("span");
       badges.className = "badges";
-      badges.textContent = `${p.uid === hostUid ? "👑 " : ""}${p.uid === myId ? "🙋 " : ""}`;
+      badges.textContent = `${p.uid === myId ? "Ty-> " : ""}`;
 
       const nameEl = document.createElement("span");
       nameEl.textContent = nameByUid[p.uid] || "(bez mena)";
@@ -269,12 +301,15 @@
     setBusy(true);
     $("status").textContent = "Pripájanie…";
 
-    const roomRef = ref(db, "rooms/" + code);
-    const snap = await get(roomRef);
+    const rRef = ref(db, "rooms/" + code);
+    const snap = await get(rRef);
     if (!snap.exists()) { setBusy(false); $("status").textContent = "Miestnosť neexistuje."; return; }
 
     const maxRaw = snap.child("maxPlayers").val();
     const max = Number.isFinite(maxRaw) ? maxRaw : parseInt(maxRaw, 10);
+
+    // POZN: web hráčov už nemažeme pri disconnecte, takže "plnosť" rieš cez host (Android),
+    // alebo počítaj len aktívnych. Tu ponechávam pôvodné správanie:
     const playersObj = snap.child("players").val() || {};
     const playersCount = Object.keys(playersObj).length;
 
@@ -284,19 +319,67 @@
       return;
     }
 
-    const myId = makeUid();
-    const meRef = ref(db, `rooms/${code}/players/${myId}`);
+    // stabilné uid
+    myId = getOrCreateUidForRoom(code);
+    meRef = ref(db, `rooms/${code}/players/${myId}`);
 
-    onDisconnect(meRef).remove().catch(()=>{});
+    // upsert (ak sa vraciam po locknutí, nech nezmiznú role/location)
+    const existing = await get(meRef);
+    if (existing.exists()) {
+      await update(meRef, { uid: myId, name, isHost:false });
+    } else {
+      await set(meRef, { uid: myId, name, isHost:false });
+    }
 
-    await set(meRef, { uid: myId, name, isHost:false });
+    // presence: pri disconnecte NEMAŽ, iba označ offline
+    connectedRef = ref(db, ".info/connected");
+    connectedCb = (cs) => {
+      if (cs.val() === true) {
+        update(meRef, { online:true, lastSeen: serverTimestamp() }).catch(()=>{});
+        onDisconnect(meRef).update({ online:false, lastSeen: serverTimestamp() }).catch(()=>{});
+      }
+    };
+    onValue(connectedRef, connectedCb);
+
+    // heartbeat
+    if (heartbeatId) clearInterval(heartbeatId);
+    heartbeatId = setInterval(() => {
+      if (meRef) update(meRef, { online:true, lastSeen: serverTimestamp() }).catch(()=>{});
+    }, 20000);
+
+    // visibility (pomôže na mobile)
+    document.addEventListener("visibilitychange", () => {
+      if (!meRef) return;
+      if (document.visibilityState === "hidden") {
+        update(meRef, { online:false, lastSeen: serverTimestamp() }).catch(()=>{});
+      } else {
+        update(meRef, { online:true, lastSeen: serverTimestamp() }).catch(()=>{});
+      }
+    }, { passive: true });
+
     $("status").textContent = "Čaká sa na spustenie…";
     $("codeDisplay").style.display = "block";
     $("codeDisplay").textContent = code;
 
-    if (roomUnsub) { roomUnsub(); roomUnsub = null; }
+    // room listener
+    stopPresenceAndListeners(); // zastaví staré listenery/heartbeat, ale NEZRUŠÍ meRef a UID
+    // obnov prítomnosť a heartbeat po stopPresenceAndListeners:
+    // (stopPresenceAndListeners stopne heartbeat, preto ho hneď znova rozbehneme)
+    connectedRef = ref(db, ".info/connected");
+    connectedCb = (cs) => {
+      if (cs.val() === true) {
+        update(meRef, { online:true, lastSeen: serverTimestamp() }).catch(()=>{});
+        onDisconnect(meRef).update({ online:false, lastSeen: serverTimestamp() }).catch(()=>{});
+      }
+    };
+    onValue(connectedRef, connectedCb);
 
-    onValue(roomRef, (s)=>{
+    heartbeatId = setInterval(() => {
+      if (meRef) update(meRef, { online:true, lastSeen: serverTimestamp() }).catch(()=>{});
+    }, 20000);
+
+    roomRef = rRef;
+    roomCb = (s) => {
       if (!s.exists()) {
         resetToJoin("Hra bola ukončená. Zadajte kód novej miestnosti.");
         return;
@@ -337,9 +420,9 @@
           secretEl.textContent = `Miesto: ${loc}\nTvoja rola: ${prof}`;
         }
       }
-    });
+    };
 
-    roomUnsub = () => off(roomRef);
+    onValue(roomRef, roomCb);
   };
 </script>
 </body>
