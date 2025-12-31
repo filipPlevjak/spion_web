@@ -21,12 +21,14 @@
   .divider{height:1px;background:var(--line);margin:16px 0}
   .topRow{display:flex;justify-content:space-between;align-items:center}
   .link{font-size:12px;opacity:.8}
+
   #reveal{display:none}
   .playerHeader{font-weight:700;margin:8px 0 6px}
   .spyCard{background:#0f1a2c;border:1px solid var(--line);border-radius:16px;padding:18px}
   .spyTitle{font-weight:800;font-size:28px;color:var(--yellow)}
   .spyEyes{font-size:44px;margin:8px 0}
   .secret{white-space:pre-line;font-size:18px}
+
   #playersWrap{display:none;margin-top:16px}
   #playersTitle{font-weight:700;margin-bottom:6px}
   .playerRow{
@@ -71,7 +73,14 @@
 
   <div id="reveal">
     <div id="playerHeader" class="playerHeader"></div>
-    <div class="spyCard">
+
+    <!-- NOVÉ: reveal button + hint -->
+    <button id="revealBtn" type="button">Zobraziť kartu</button>
+    <div id="maskedHint" class="muted" style="margin-top:8px;">
+      Karta je skrytá. Klikni na „Zobraziť kartu“.
+    </div>
+
+    <div class="spyCard" style="margin-top:12px;">
       <div id="roleTitle" class="spyTitle"></div>
       <div class="spyEyes">👀</div>
       <div id="secret" class="secret"></div>
@@ -87,7 +96,6 @@
     update, serverTimestamp, remove
   } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
 
-  // ⚠️ musí sa zhodovať s Android projektom
   const firebaseConfig = {
     apiKey: "ALzaSyAE5PHl3tzA0kPBEQtozgeH7MmdJGczZjY",
     authDomain: "spion-54cc1.firebaseapp.com",
@@ -102,7 +110,6 @@
 
   const $ = (id)=>document.getElementById(id);
 
-  // --- UID per room (stabilné, aby reconnect nevyrobil nového hráča) --------
   function getOrCreateUidForRoom(code){
     const key = `spy_uid_${code}`;
     let uid = localStorage.getItem(key);
@@ -113,14 +120,12 @@
     return uid;
   }
 
-  // --- UI helpers -----------------------------------------------------------
   function setBusy(busy){
     $("joinBtn").disabled   = busy;
     $("code").disabled      = busy;
     $("name").disabled      = busy;
   }
 
-  // runtime handles (aby sme vedeli korektne stopnúť listenery / heartbeat)
   let roomRef = null;
   let roomCb = null;
   let meRef = null;
@@ -130,22 +135,32 @@
   let connectedRef = null;
   let connectedCb = null;
 
+  // NOVÉ: reveal state + round tracking
+  let revealed = false;
+  let lastRoundSeen = null;
+
+  function applyRevealUI(){
+    const show = revealed === true;
+    $("revealBtn").textContent = show ? "Skryť kartu" : "Zobraziť kartu";
+    $("roleTitle").style.display = show ? "block" : "none";
+    $("secret").style.display = show ? "block" : "none";
+    $("maskedHint").style.display = show ? "none" : "block";
+  }
+
+  $("revealBtn").onclick = () => {
+    revealed = !revealed;
+    applyRevealUI();
+  };
+
   function stopPresenceAndListeners(){
-    // stop room listener
-    if (roomRef && roomCb) {
-      off(roomRef, "value", roomCb);
-    }
+    if (roomRef && roomCb) off(roomRef, "value", roomCb);
     roomRef = null;
     roomCb = null;
 
-    // stop connected listener
-    if (connectedRef && connectedCb) {
-      off(connectedRef, "value", connectedCb);
-    }
+    if (connectedRef && connectedCb) off(connectedRef, "value", connectedCb);
     connectedRef = null;
     connectedCb = null;
 
-    // stop heartbeat
     if (heartbeatId) clearInterval(heartbeatId);
     heartbeatId = null;
   }
@@ -156,9 +171,14 @@
     meRef = null;
     myId = null;
 
+    // reset reveal
+    revealed = false;
+    lastRoundSeen = null;
+
     $("reveal").style.display = "none";
     $("roleTitle").textContent = "";
     $("secret").textContent = "";
+    applyRevealUI();
 
     $("playersWrap").style.display = "none";
     $("playersList").innerHTML = "";
@@ -171,11 +191,9 @@
     setBusy(false);
   }
 
-  // anonymné prihlásenie
   try { await signInAnonymously(auth); }
   catch (e) { $("status").textContent = "Chyba overenia: " + (e?.message || e); }
 
-  // prefill z ?code=XXXX
   const params = new URLSearchParams(location.search);
   if (params.get("code")) {
     $("code").value = params.get("code").replace(/[^0-9]/g,"").slice(0,4);
@@ -193,7 +211,6 @@
     $("codeDisplay").textContent = v;
   });
 
-  // --- HLASOVANIE -----------------------------------------------------------
   async function castVote(code, voterUid, targetUid){
     const updates = {};
     updates[`rooms/${code}/votes/${voterUid}`] = targetUid;
@@ -205,7 +222,6 @@
     await update(ref(db), { [`rooms/${code}/lastUpdated`]: serverTimestamp() });
   }
 
-  // Render hráčov, hlasovanie a špeciálny pohľad pre špióna
   function renderPlayersAndVoting(s, code, myId){
     const listEl = $("playersList");
     listEl.innerHTML = "";
@@ -214,7 +230,6 @@
     const playersObj = s.child("players").val() || {};
     const players = Object.values(playersObj);
 
-    // presuň mňa na prvé miesto
     const myIndex = players.findIndex(p => p.uid === myId);
     if (myIndex > 0) {
       const mePlayer = players.splice(myIndex, 1)[0];
@@ -222,7 +237,7 @@
     }
 
     const nameByUid = {};
-    players.forEach(p => { nameByUid[p.uid] = p.name || "(bez mena)"; (p.uid) && (nameByUid[p.uid] = p.name || "(bez mena)"); });
+    players.forEach(p => { if (p.uid) nameByUid[p.uid] = p.name || "(bez mena)"; });
 
     const myRole = s.child(`players/${myId}/role`).val();
     const amISpy = (myRole === "spy");
@@ -234,8 +249,6 @@
     Object.values(votesObj).forEach(target => {
       votesForCount[target] = (votesForCount[target] || 0) + 1;
     });
-
-    const hostUid = s.child("hostUid").val() || "";
 
     players.forEach(p => {
       const received = votesForCount[p.uid] || 0;
@@ -276,11 +289,8 @@
         row.classList.add("clickable");
         row.onclick = async () => {
           try {
-            if (myVote === p.uid) {
-              await revokeVote(code, myId);
-            } else {
-              await castVote(code, myId, p.uid);
-            }
+            if (myVote === p.uid) await revokeVote(code, myId);
+            else await castVote(code, myId, p.uid);
           } catch (e) {
             alert("Chyba hlasovania: " + (e?.message || e));
           }
@@ -291,7 +301,6 @@
     });
   }
 
-  // --- JOIN FLOW ------------------------------------------------------------
   $("joinBtn").onclick = async () => {
     const code = ($("code").value||"").replace(/[^0-9]/g,"").slice(0,4);
     const name = ($("name").value||"").trim();
@@ -308,8 +317,6 @@
     const maxRaw = snap.child("maxPlayers").val();
     const max = Number.isFinite(maxRaw) ? maxRaw : parseInt(maxRaw, 10);
 
-    // POZN: web hráčov už nemažeme pri disconnecte, takže "plnosť" rieš cez host (Android),
-    // alebo počítaj len aktívnych. Tu ponechávam pôvodné správanie:
     const playersObj = snap.child("players").val() || {};
     const playersCount = Object.keys(playersObj).length;
 
@@ -319,19 +326,13 @@
       return;
     }
 
-    // stabilné uid
     myId = getOrCreateUidForRoom(code);
     meRef = ref(db, `rooms/${code}/players/${myId}`);
 
-    // upsert (ak sa vraciam po locknutí, nech nezmiznú role/location)
     const existing = await get(meRef);
-    if (existing.exists()) {
-      await update(meRef, { uid: myId, name, isHost:false });
-    } else {
-      await set(meRef, { uid: myId, name, isHost:false });
-    }
+    if (existing.exists()) await update(meRef, { uid: myId, name, isHost:false });
+    else await set(meRef, { uid: myId, name, isHost:false });
 
-    // presence: pri disconnecte NEMAŽ, iba označ offline
     connectedRef = ref(db, ".info/connected");
     connectedCb = (cs) => {
       if (cs.val() === true) {
@@ -341,13 +342,11 @@
     };
     onValue(connectedRef, connectedCb);
 
-    // heartbeat
     if (heartbeatId) clearInterval(heartbeatId);
     heartbeatId = setInterval(() => {
       if (meRef) update(meRef, { online:true, lastSeen: serverTimestamp() }).catch(()=>{});
     }, 20000);
 
-    // visibility (pomôže na mobile)
     document.addEventListener("visibilitychange", () => {
       if (!meRef) return;
       if (document.visibilityState === "hidden") {
@@ -361,30 +360,19 @@
     $("codeDisplay").style.display = "block";
     $("codeDisplay").textContent = code;
 
-    // room listener
-    stopPresenceAndListeners(); // zastaví staré listenery/heartbeat, ale NEZRUŠÍ meRef a UID
-    // obnov prítomnosť a heartbeat po stopPresenceAndListeners:
-    // (stopPresenceAndListeners stopne heartbeat, preto ho hneď znova rozbehneme)
-    connectedRef = ref(db, ".info/connected");
-    connectedCb = (cs) => {
-      if (cs.val() === true) {
-        update(meRef, { online:true, lastSeen: serverTimestamp() }).catch(()=>{});
-        onDisconnect(meRef).update({ online:false, lastSeen: serverTimestamp() }).catch(()=>{});
-      }
-    };
-    onValue(connectedRef, connectedCb);
-
-    heartbeatId = setInterval(() => {
-      if (meRef) update(meRef, { online:true, lastSeen: serverTimestamp() }).catch(()=>{});
-    }, 20000);
-
     roomRef = rRef;
-    roomCb = (s) => {
-      if (!s.exists()) {
-        resetToJoin("Hra bola ukončená. Zadajte kód novej miestnosti.");
-        return;
-      }
 
+roomCb = (s) => {
+  if (!s.exists()) {
+    resetToJoin("Hra bola ukončená. Zadajte kód novej miestnosti.");
+    return;
+  }
+  const roomClosed = s.child("roomClosed").val() === true;
+  if (roomClosed) {
+    resetToJoin("Hra bola ukončená.");
+    return;
+  }
+  
       renderPlayersAndVoting(s, code, myId);
 
       const maxNowRaw = s.child("maxPlayers").val();
@@ -395,9 +383,21 @@
         : `Počet hráčov: ${joinedNow}`;
 
       const started = s.child("gameStarted").val() === true;
+
+      // reset reveal, ak hra nebeží
       if (!started) {
         $("reveal").style.display = "none";
+        revealed = false;
+        applyRevealUI();
         return;
+      }
+
+      // NOVÉ: reset reveal pri novom kole
+      const round = s.child("round").val() || 1;
+      if (lastRoundSeen === null) lastRoundSeen = round;
+      if (round !== lastRoundSeen) {
+        lastRoundSeen = round;
+        revealed = false;
       }
 
       const me = s.child("players/"+myId);
@@ -407,18 +407,18 @@
         $("playerHeader").textContent = `${myName}, tvoja karta`;
 
         const role = me.child("role").val();
-        const roleTitle = $("roleTitle");
-        const secretEl  = $("secret");
-
         if (role === "spy") {
-          roleTitle.textContent = "Si špión";
-          secretEl.textContent = "Nemáš tajné info.\nSkús otázkami zistiť miesto!";
+          $("roleTitle").textContent = "Si špión";
+          $("secret").textContent = "Nemáš tajné info.\nSkús otázkami zistiť miesto!";
         } else {
-          roleTitle.textContent = "Nie si špión";
+          $("roleTitle").textContent = "Nie si špión";
           const loc  = me.child("location").val()   || "(neznáme)";
           const prof = me.child("profession").val() || "(neznáme)";
-          secretEl.textContent = `Miesto: ${loc}\nTvoja rola: ${prof}`;
+          $("secret").textContent = `Miesto: ${loc}\nTvoja rola: ${prof}`;
         }
+
+        // vždy aplikuj reveal stav (default skryté)
+        applyRevealUI();
       }
     };
 
